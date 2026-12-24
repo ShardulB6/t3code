@@ -11,7 +11,8 @@ import { PlugIcon, PlusIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { SidebarHeaderIconButton } from "~/components/sidebar/SidebarThreadHeader";
-import { SidebarGroup, SidebarMenuButton, useSidebarMobile } from "~/components/ui/sidebar";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { SidebarGroup, useSidebarMobile } from "~/components/ui/sidebar";
 import { toastManager } from "~/components/ui/toast";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -192,35 +193,42 @@ export function SidebarBots() {
         </SidebarHeaderIconButton>
       </div>
       {bots.length === 0 ? null : (
-        <ul aria-label={gt`Bots`} className="flex flex-col gap-px">
+        <ul aria-label={gt`Bots`} className="grid grid-cols-3 gap-1">
           {bots.map(({ bot, chat }) => {
             const status = chat === null ? "ready" : resolveThreadListRowStatus(chat);
             const needsUser = status === "approval" || status === "input" || status === "action";
             return (
-              <li key={bot.id} className="group/bot relative">
-                <SidebarMenuButton
-                  type="button"
-                  isActive={isOpen(bot)}
-                  aria-current={isOpen(bot) ? "page" : undefined}
-                  onClick={() => void open(bot)}
+              <li key={bot.id} className="group/bot relative min-w-0">
+                <SharedTooltipTrigger
+                  label={bot.name}
+                  render={
+                    <button
+                      type="button"
+                      aria-current={isOpen(bot) ? "page" : undefined}
+                      onClick={() => void open(bot)}
+                      className="flex size-full cursor-pointer flex-col items-center gap-1.5 rounded-md px-1 pt-3 pb-2 text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-sidebar-row-active aria-[current=page]:bg-sidebar-row-selected aria-[current=page]:text-sidebar-foreground"
+                    />
+                  }
                 >
-                  <BotSprite bot={bot} working={status === "working" || status === "preparing"} />
-                  <span className="me-6 flex min-w-0 flex-1 items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate" dir="auto">
-                      {bot.name}
-                    </span>
-                    {needsUser ? (
-                      <span className="shrink-0 text-xs text-warning-foreground">
-                        <T>Needs you</T>
-                      </span>
-                    ) : status === "failed" || status === "limited" ? (
-                      <span className="shrink-0 text-xs text-destructive-foreground">
-                        <T>Failed</T>
-                      </span>
-                    ) : null}
+                  <BotSprite
+                    bot={bot}
+                    working={status === "working" || status === "preparing"}
+                    className="size-10"
+                  />
+                  <span className="max-w-full truncate" dir="auto">
+                    {bot.name}
                   </span>
-                </SidebarMenuButton>
-                <div className="absolute inset-y-0 end-0.5 flex items-center opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 pointer-coarse:opacity-100">
+                  {needsUser ? (
+                    <span className="max-w-full truncate text-warning-foreground">
+                      <T>Needs you</T>
+                    </span>
+                  ) : status === "failed" || status === "limited" ? (
+                    <span className="max-w-full truncate text-destructive-foreground">
+                      <T>Failed</T>
+                    </span>
+                  ) : null}
+                </SharedTooltipTrigger>
+                <div className="absolute end-0 top-0 opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 pointer-coarse:opacity-100">
                   <SidebarHeaderIconButton
                     label={gt`MCP servers for ${{ bot: bot.name }}`}
                     onClick={() => setMcpBotId(bot.id)}
