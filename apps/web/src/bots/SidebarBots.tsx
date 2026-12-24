@@ -1,0 +1,203 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import type { ThreadId } from "@t3tools/contracts";
+import { useRouter } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
+import { PlusIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useState } from "react";
+
+import { SidebarHeaderIconButton } from "~/components/sidebar/SidebarThreadHeader";
+import { SidebarGroup, SidebarMenuButton, useSidebarMobile } from "~/components/ui/sidebar";
+import { toastManager } from "~/components/ui/toast";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
+import { useProjects, useVisibleThreadShells, waitForProject } from "~/state/entities";
+import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
+import { readUnloadedThreadCount } from "~/state/olderSettledShelf";
+import { type Bot, currentBotChat, useBots } from "./bots";
+import { BotSprite } from "./BotSprite";
+import { type BotMachine, NewBotDialog } from "./NewBotDialog";
+
+/** Machines that are connected and can make a folder for a bot, this one first. */
+function useBotMachines(): ReadonlyArray<BotMachine> {
+  const { environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  return environments
+    .filter(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.newProjectsRoot != null,
+    )
+    .sort(
+      (left, right) =>
+        Number(right.environmentId === primaryEnvironmentId) -
+        Number(left.environmentId === primaryEnvironmentId),
+    );
+}
+
+export function SidebarBots() {
+  const gt = useGT();
+  const m = useMessages();
+  const router = useRouter();
+  const [storedBots, setBots] = useBots();
+  const rememberChats = useEffectEvent((seen: ReadonlyMap<string, ThreadId>) =>
+    setBots((current) =>
+      current.map((bot) => {
+        const threadId = seen.get(bot.id);
+        return threadId === undefined ? bot : { ...bot, threadId };
+      }),
+    ),
+  );
+  const [creating, setCreating] = useState(false);
+  const machines = useBotMachines();
+  const [firstMachine, ...otherMachines] = machines;
+  const projects = useProjects();
+  const threads = useVisibleThreadShells();
+  const routeTarget = useThreadRouteTarget();
+  const openDraft = useComposerDraftStore((store) =>
+    routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
+  );
+  const handleNewThread = useNewThreadHandler();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+
+  // Deleting a bot's project in T3 Code deletes the bot; an offline machine's bots come back with it.
+  const bots = storedBots
+    .filter((bot) =>
+      projects.some(
+        (project) =>
+          project.id === bot.projectId &&
+          project.environmentId === bot.environmentId &&
+          project.archivedAt == null,
+      ),
+    )
+    .map((bot) => ({ bot, chat: currentBotChat(bot, threads) }));
+
+  const newlySeenChats = JSON.stringify(
+    bots.flatMap(({ bot, chat }) =>
+      chat !== null && chat.id !== bot.threadId ? [[bot.id, chat.id]] : [],
+    ),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers each bot's chat while it is loaded, because T3 Code later drops idle settled threads from the list
+  useEffect(() => {
+    const seen = new Map(JSON.parse(newlySeenChats) as Array<[string, ThreadId]>);
+    if (seen.size > 0) rememberChats(seen);
+  }, [newlySeenChats]);
+
+  const openBot = async (bot: Bot) => {
+    if (isMobile) setOpenMobile(false);
+    const projectRef = scopeProjectRef(bot.environmentId, bot.projectId);
+    const loaded = currentBotChat(bot, threads)?.id;
+    const unloaded =
+      readUnloadedThreadCount([{ environmentId: bot.environmentId, id: bot.projectId }], []) > 0
+        ? bot.threadId
+        : undefined;
+    const threadId = loaded ?? unloaded;
+    if (threadId !== undefined) {
+      await router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: bot.environmentId, threadId },
+      });
+      return;
+    }
+    const draft = useComposerDraftStore.getState().getDraftSessionByProjectRef(projectRef);
+    if (draft !== null) {
+      await router.navigate({ to: "/draft/$draftId", params: { draftId: draft.draftId } });
+      return;
+    }
+    // Always the bot's own folder: a worktree would not have its uncommitted AGENTS.md.
+    await handleNewThread(projectRef, { envMode: "local" });
+  };
+
+  const open = (bot: Bot) =>
+    openBot(bot).catch((error: unknown) => {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open ${{ name: bot.name }}`,
+        description: thrownErrorMessage(error, m) ?? gt`Check the connection and try again.`,
+      });
+    });
+
+  const isOpen = (bot: Bot) => {
+    if (routeTarget?.kind === "draft") {
+      return (
+        openDraft?.projectId === bot.projectId && openDraft.environmentId === bot.environmentId
+      );
+    }
+    if (routeTarget?.kind !== "server") return false;
+    const { environmentId, threadId } = routeTarget.threadRef;
+    return (
+      environmentId === bot.environmentId &&
+      (threadId === bot.threadId ||
+        threads.some(
+          (thread) =>
+            thread.id === threadId &&
+            thread.environmentId === environmentId &&
+            thread.projectId === bot.projectId,
+        ))
+    );
+  };
+
+  return (
+    <SidebarGroup>
+      <div className="flex h-7 items-center justify-between ps-2 text-xs font-medium text-sidebar-muted-foreground">
+        <T>Bots</T>
+        <SidebarHeaderIconButton
+          label={gt`New bot`}
+          disabled={firstMachine === undefined}
+          onClick={() => setCreating(true)}
+        >
+          <PlusIcon />
+        </SidebarHeaderIconButton>
+      </div>
+      {bots.length === 0 ? null : (
+        <ul aria-label={gt`Bots`} className="flex flex-col gap-px">
+          {bots.map(({ bot, chat }) => {
+            const status = chat === null ? "ready" : resolveThreadListRowStatus(chat);
+            const needsUser = status === "approval" || status === "input" || status === "action";
+            return (
+              <li key={bot.id}>
+                <SidebarMenuButton
+                  type="button"
+                  isActive={isOpen(bot)}
+                  aria-current={isOpen(bot) ? "page" : undefined}
+                  onClick={() => void open(bot)}
+                >
+                  <BotSprite bot={bot} working={status === "working" || status === "preparing"} />
+                  <span className="min-w-0 flex-1 truncate" dir="auto">
+                    {bot.name}
+                  </span>
+                  {needsUser ? (
+                    <span className="shrink-0 text-xs text-warning-foreground">
+                      <T>Needs you</T>
+                    </span>
+                  ) : status === "failed" || status === "limited" ? (
+                    <span className="shrink-0 text-xs text-destructive-foreground">
+                      <T>Failed</T>
+                    </span>
+                  ) : null}
+                </SidebarMenuButton>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {creating && firstMachine !== undefined ? (
+        <NewBotDialog
+          machines={[firstMachine, ...otherMachines]}
+          onClose={() => setCreating(false)}
+          onCreated={(bot) => {
+            setBots((current) => [...current, bot]);
+            setCreating(false);
+            // The new project reaches this client a moment after the server replies.
+            void waitForProject(scopeProjectRef(bot.environmentId, bot.projectId)).then(
+              () => open(bot),
+              () => undefined,
+            );
+          }}
+        />
+      ) : null}
+    </SidebarGroup>
+  );
+}
