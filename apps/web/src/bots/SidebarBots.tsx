@@ -22,7 +22,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { readUnloadedThreadCount } from "~/state/olderSettledShelf";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { type Bot, currentBotChat, useBots } from "./bots";
+import { type Bot, currentBotChat, readBots, useBots } from "./bots";
 import { BotMcpDialog } from "./BotMcpDialog";
 import { BotSprite } from "./BotSprite";
 import { type BotMachine, NewBotDialog } from "./NewBotDialog";
@@ -99,10 +99,14 @@ export function SidebarBots() {
   const updateBot = (id: string, patch: Partial<Bot>) =>
     setBots((current) => current.map((bot) => (bot.id === id ? { ...bot, ...patch } : bot)));
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
-  // Stopping would cut off a busy bot, so it waits until its turn and background work are done.
+  // Stopping cuts off a turn and anything left running, such as a dev server, so it waits for both.
+  // A chat that isn't loaded can't be checked, so it keeps the flag until it loads or is opened.
   const restartable = bots.flatMap(({ bot, chat }) =>
     bot.needsRestart === true &&
-    (chat === null || ["ready", "failed", "limited"].includes(resolveThreadListStatus(chat)))
+    (chat === null
+      ? bot.threadId === undefined
+      : chat.pendingBackgroundTasks.length === 0 &&
+        ["ready", "failed", "limited"].includes(resolveThreadListStatus(chat)))
       ? [bot.id]
       : [],
   );
@@ -135,6 +139,14 @@ export function SidebarBots() {
         ? bot.threadId
         : undefined;
     const threadId = loaded ?? unloaded;
+    // T3 Code stops loading only settled chats, so this one is idle.
+    if (loaded === undefined && unloaded !== undefined && bot.needsRestart === true) {
+      const stopped = await stopSession({
+        environmentId: bot.environmentId,
+        input: { threadId: unloaded },
+      });
+      if (stopped._tag !== "Failure") updateBot(bot.id, { needsRestart: false });
+    }
     if (threadId !== undefined) {
       await router.navigate({
         to: "/$environmentId/$threadId",
@@ -151,14 +163,14 @@ export function SidebarBots() {
     await handleNewThread(projectRef, { envMode: "local" });
   };
 
-  const open = (bot: Bot) =>
-    openBot(bot).catch((error: unknown) => {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not open ${{ name: bot.name }}`,
-        description: thrownErrorMessage(error, m) ?? gt`Check the connection and try again.`,
-      });
+  const showOpenFailure = (bot: Bot, error: unknown) => {
+    toastManager.add({
+      type: "error",
+      title: gt`Could not open ${{ name: bot.name }}`,
+      description: thrownErrorMessage(error, m) ?? gt`Check the connection and try again.`,
     });
+  };
+  const open = (bot: Bot) => openBot(bot).catch((error: unknown) => showOpenFailure(bot, error));
 
   const isOpen = (bot: Bot) => {
     if (routeTarget?.kind === "draft") {
@@ -226,6 +238,10 @@ export function SidebarBots() {
                     <span className="max-w-full truncate text-destructive-foreground">
                       <T>Failed</T>
                     </span>
+                  ) : status === "working" || status === "preparing" ? (
+                    <span className="sr-only motion-reduce:not-sr-only">
+                      <T>Working</T>
+                    </span>
                   ) : null}
                 </SharedTooltipTrigger>
                 <div className="absolute end-0 top-0 opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 pointer-coarse:opacity-100">
@@ -245,6 +261,7 @@ export function SidebarBots() {
         <BotMcpDialog
           key={mcpBot.id}
           bot={mcpBot}
+          waiting={mcpBot.needsRestart === true && !restartable.includes(mcpBot.id)}
           onChanged={() => updateBot(mcpBot.id, { needsRestart: true })}
           onClose={() => setMcpBotId(null)}
         />
@@ -255,12 +272,14 @@ export function SidebarBots() {
           onClose={() => setCreating(false)}
           onCreated={(bot) => {
             setBots((current) => [...current, bot]);
+            if (!readBots().some((stored) => stored.id === bot.id)) return false;
             setCreating(false);
             // The new project reaches this client a moment after the server replies.
             void waitForProject(scopeProjectRef(bot.environmentId, bot.projectId)).then(
               () => open(bot),
-              () => undefined,
+              (error: unknown) => showOpenFailure(bot, error),
             );
+            return true;
           }}
         />
       ) : null}

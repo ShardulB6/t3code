@@ -35,7 +35,8 @@ export function NewBotDialog({
   onClose,
 }: {
   machines: readonly [BotMachine, ...BotMachine[]];
-  onCreated: (bot: Bot) => void;
+  /** False when this browser could not store the bot. */
+  onCreated: (bot: Bot) => boolean;
   onClose: () => void;
 }) {
   const gt = useGT();
@@ -73,7 +74,10 @@ export function NewBotDialog({
       const written = await writeFile({ environmentId, input: { cwd: workspaceRoot, ...file } });
       if (written._tag === "Failure") return fail(squashAtomCommandFailure(written));
     }
-    onCreated({ id: randomUUID(), name: botName, avatar, environmentId, projectId });
+    if (!onCreated({ id: randomUUID(), name: botName, avatar, environmentId, projectId })) {
+      setError(gt`This browser's storage is full or blocked, so the bot could not be saved.`);
+      setBusy(false);
+    }
   };
 
   return (

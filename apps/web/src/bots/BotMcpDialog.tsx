@@ -7,10 +7,8 @@ import {
 } from "@t3tools/contracts";
 import { clearProjectSettingsOverrides } from "@t3tools/shared/projectSettings";
 import { T, useGT, useMessages } from "gt-react";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
 import { PlusIcon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { McpServerIcon } from "~/components/McpServerIcon";
 import { useMcpServerDialog } from "~/components/settings/McpServerDialog";
@@ -32,22 +30,18 @@ import {
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { Bot } from "./bots";
 
-/** Saves a bot's servers. A project's settings are replaced whole, so each save starts from the last. */
+/** Shared by every opening of the dialog, so closing it cannot let two saves overlap. */
+const saves = new Map<string, Promise<unknown>>();
+
+/** Saves a bot's servers. A project's settings are replaced whole, so each save starts from the server's own copy. */
 function useSaveBotServers({ environmentId, projectId }: Bot, onSaved: () => void) {
-  const gt = useGT();
-  const offline = gt`This bot's machine is not connected.`;
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const saved = useRef<{ streamed: ServerSettings | null; settings: ServerSettings } | null>(null);
-  const streamedSettings = () =>
-    appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
 
   const save = async (
     change: (
@@ -55,15 +49,10 @@ function useSaveBotServers({ environmentId, projectId }: Bot, onSaved: () => voi
       settings: ServerSettings,
     ) => McpServerProjectOverrides,
   ) => {
-    const streamed = streamedSettings();
-    // The reply can arrive before the settings stream catches up with it.
-    const settings =
-      saved.current !== null && saved.current.streamed === streamed
-        ? saved.current.settings
-        : streamed;
-    if (settings === null) {
-      return AsyncResult.failure<ServerSettings, unknown>(Cause.fail(new Error(offline)));
-    }
+    // The settings stream lags writes. An empty patch changes nothing and replies with the latest.
+    const latest = await update({ environmentId, input: { patch: {} } });
+    if (latest._tag === "Failure") return latest;
+    const settings = latest.value;
     const current = settings.projectSettingsOverrides[projectId];
     const mcpServers = change(current?.mcpServers ?? {}, settings);
     const result = await update({
@@ -79,15 +68,16 @@ function useSaveBotServers({ environmentId, projectId }: Bot, onSaved: () => voi
         },
       },
     });
-    if (result._tag === "Success") {
-      saved.current = { streamed: streamedSettings(), settings: result.value };
-      onSaved();
-    }
+    if (result._tag === "Success") onSaved();
     return result;
   };
   return (change: Parameters<typeof save>[0]) => {
-    const next = queue.current.then(() => save(change));
-    queue.current = next.catch(() => undefined);
+    const key = `${environmentId}:${projectId}`;
+    const next = (saves.get(key) ?? Promise.resolve()).then(() => save(change));
+    saves.set(
+      key,
+      next.catch(() => undefined),
+    );
     return next;
   };
 }
@@ -95,10 +85,13 @@ function useSaveBotServers({ environmentId, projectId }: Bot, onSaved: () => voi
 /** Which MCP servers a bot has: its own, and the ones it shares with every agent on its machine. */
 export function BotMcpDialog({
   bot,
+  waiting,
   onChanged,
   onClose,
 }: {
   bot: Bot;
+  /** A change is saved, but the bot is busy or left something running, so it does not have it yet. */
+  waiting: boolean;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -184,7 +177,11 @@ export function BotMcpDialog({
         <DialogHeader>
           <DialogTitle>{gt`MCP servers for ${{ bot: bot.name }}`}</DialogTitle>
           <DialogDescription>
-            <T>Changes apply from the bot's next message.</T>
+            {waiting ? (
+              <T>Saved. The bot still has work running, so changes apply once that ends.</T>
+            ) : (
+              <T>Changes apply from the bot's next message.</T>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -235,7 +232,8 @@ export function BotMcpDialog({
                           server={server}
                           config={config}
                           canManage={canManage}
-                          canEdit={canEdit}
+                          // Removing skips the save queue, so it waits for saves in progress.
+                          canEdit={canEdit && switching.size === 0}
                           isRefreshing={query.isPending}
                           divided={index > 0}
                           topRoundedOnNarrow={index === 0 && offImpact === null}

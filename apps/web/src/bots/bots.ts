@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, isListedThreadLineage, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { readLocalStorageValue, useLocalStorage } from "~/hooks/useLocalStorage";
 
 /**
  * A bot is a T3 Code project with a face. Its folder's AGENTS.md holds the role, so every agent CLI
@@ -24,7 +24,12 @@ export type Bot = typeof Bot.Type;
 const Bots = Schema.Array(Bot);
 const NO_BOTS: ReadonlyArray<Bot> = [];
 
-export const useBots = () => useLocalStorage("t3code-bots:bots:v1", NO_BOTS, Bots);
+const BOTS_KEY = "t3code-bots:bots:v1";
+
+export const useBots = () => useLocalStorage(BOTS_KEY, NO_BOTS, Bots);
+
+/** What this browser really stored: a refused write is only logged. */
+export const readBots = () => readLocalStorageValue(BOTS_KEY, NO_BOTS, Bots);
 
 /** A bot has one ongoing chat: the newest thread the user can see in its project. */
 export function currentBotChat(
