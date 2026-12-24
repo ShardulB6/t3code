@@ -1,17 +1,21 @@
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { PlusIcon } from "lucide-react";
+import { useState } from "react";
 
 import { SidebarHeaderIconButton } from "~/components/sidebar/SidebarThreadHeader";
 import { SidebarGroup, useSidebarMobile } from "~/components/ui/sidebar";
 import { BotSprite } from "./BotSprite";
 import { useBotsApp } from "./botsApp";
+import { NewBotDialog } from "./NewBotDialog";
 
 /** The bots from the Bots app. Each one opens its chat in the main pane. */
 export function SidebarBots() {
   const gt = useGT();
   const navigate = useNavigate();
-  const { status, bots, running, waiting } = useBotsApp();
+  const { status, bots, running, approvals } = useBotsApp();
+  const waiting = approvals.map(({ botId }) => botId);
+  const [creating, setCreating] = useState(false);
   const openBotId = useMatch({
     from: "/_chat/bots",
     shouldThrow: false,
@@ -29,10 +33,7 @@ export function SidebarBots() {
         <SidebarHeaderIconButton
           label={gt`New bot`}
           disabled={status !== "ready"}
-          onClick={() => {
-            closeMobile();
-            void navigate({ to: "/bots", search: {} });
-          }}
+          onClick={() => setCreating(true)}
         >
           <PlusIcon />
         </SidebarHeaderIconButton>
@@ -75,6 +76,16 @@ export function SidebarBots() {
           ))}
         </ul>
       )}
+      {creating ? (
+        <NewBotDialog
+          onClose={() => setCreating(false)}
+          onCreated={(bot) => {
+            setCreating(false);
+            closeMobile();
+            void navigate({ to: "/bots", search: { bot: bot.id } });
+          }}
+        />
+      ) : null}
     </SidebarGroup>
   );
 }
