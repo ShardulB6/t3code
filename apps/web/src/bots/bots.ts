@@ -16,6 +16,8 @@ const Bot = Schema.Struct({
   projectId: ProjectId,
   /** The last chat seen, for when T3 Code stops loading a chat that has been idle for long. */
   threadId: Schema.optionalKey(ThreadId),
+  /** Its MCP servers changed, and an agent gets its servers only when its session starts. */
+  needsRestart: Schema.optionalKey(Schema.Boolean),
 });
 export type Bot = typeof Bot.Type;
 

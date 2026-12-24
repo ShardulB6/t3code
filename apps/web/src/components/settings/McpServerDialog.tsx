@@ -1,4 +1,11 @@
-import type { AgentMcpServer, EnvironmentId, McpServerConfig } from "@t3tools/contracts";
+import type {
+  AgentMcpServer,
+  EnvironmentId,
+  McpServerConfig,
+  ProjectId,
+  ServerSettings,
+} from "@t3tools/contracts";
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -38,11 +45,21 @@ type Mode =
   | { readonly kind: "edit"; readonly name: string; readonly config: McpServerConfig }
   | { readonly kind: "import"; readonly name: string; readonly server: AgentMcpServer };
 
+/** Set to work on one project's own servers instead of the environment's. */
+interface McpServerProject {
+  readonly id: ProjectId;
+  readonly save: (
+    name: string,
+    config: McpServerConfig,
+  ) => Promise<AtomCommandResult<ServerSettings, unknown>>;
+}
+
 /** Adding, editing and importing an environment's MCP servers, which every agent there gets. */
 export function useMcpServerDialog(options: {
   readonly environmentId: EnvironmentId;
   /** The environment's server names. */
   readonly names: ReadonlySet<string>;
+  readonly project?: McpServerProject;
   /** After a server is added, by hand or from an agent's config. */
   readonly onAdded?: (name: string, config: McpServerConfig) => void;
 }) {
@@ -64,6 +81,7 @@ export function useMcpServerDialog(options: {
             mode={session.mode}
             environmentId={options.environmentId}
             names={options.names}
+            project={options.project}
             {...(options.onAdded === undefined ? {} : { onAdded: options.onAdded })}
             // A save that finishes after this dialog was replaced leaves the new one open.
             onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
@@ -95,12 +113,14 @@ function McpServerForm({
   mode,
   environmentId,
   names,
+  project,
   onAdded,
   onClose,
 }: {
   readonly mode: Mode;
   readonly environmentId: EnvironmentId;
   readonly names: ReadonlySet<string>;
+  readonly project: McpServerProject | undefined;
   readonly onAdded?: (name: string, config: McpServerConfig) => void;
   readonly onClose: () => void;
 }) {
@@ -150,14 +170,22 @@ function McpServerForm({
     const moved =
       previous?.type === "http" &&
       (config.transport.type !== "http" || config.transport.url !== previous.url);
-    const signedOut = moved ? await signOut({ environmentId, input: { server: name } }) : undefined;
+    const signedOut = moved
+      ? await signOut({
+          environmentId,
+          // Another project can share this sign-in, so it goes only when nothing else uses it.
+          input: { server: name, ...(project === undefined ? {} : { removingFrom: project.id }) },
+        })
+      : undefined;
     const result =
       signedOut?._tag === "Failure"
         ? signedOut
-        : await save({
-            environmentId,
-            input: { patch: { mcpServers: { [name]: config } } },
-          });
+        : project !== undefined
+          ? await project.save(name, config)
+          : await save({
+              environmentId,
+              input: { patch: { mcpServers: { [name]: config } } },
+            });
     setSaving(false);
     if (result._tag === "Failure") {
       setFailure(formatEnvironmentQueryError(result.cause, m));
@@ -185,6 +213,8 @@ function McpServerForm({
         <DialogDescription>
           {mode.kind === "import" ? (
             <T>Every agent gets it from T3 Code. The agent's own config stays as it is.</T>
+          ) : project !== undefined ? (
+            <T>Only agents working in this project get it.</T>
           ) : (
             <T>Every agent in this environment gets it.</T>
           )}

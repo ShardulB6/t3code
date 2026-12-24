@@ -1,10 +1,13 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  resolveThreadListRowStatus,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import type { ThreadId } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { PlusIcon } from "lucide-react";
+import { PlugIcon, PlusIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { SidebarHeaderIconButton } from "~/components/sidebar/SidebarThreadHeader";
@@ -16,7 +19,10 @@ import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import { useProjects, useVisibleThreadShells, waitForProject } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { readUnloadedThreadCount } from "~/state/olderSettledShelf";
+import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { type Bot, currentBotChat, useBots } from "./bots";
+import { BotMcpDialog } from "./BotMcpDialog";
 import { BotSprite } from "./BotSprite";
 import { type BotMachine, NewBotDialog } from "./NewBotDialog";
 
@@ -51,6 +57,8 @@ export function SidebarBots() {
     ),
   );
   const [creating, setCreating] = useState(false);
+  const [mcpBotId, setMcpBotId] = useState<string | null>(null);
+
   const machines = useBotMachines();
   const [firstMachine, ...otherMachines] = machines;
   const projects = useProjects();
@@ -74,6 +82,8 @@ export function SidebarBots() {
     )
     .map((bot) => ({ bot, chat: currentBotChat(bot, threads) }));
 
+  const mcpBot = bots.find(({ bot }) => bot.id === mcpBotId)?.bot;
+
   const newlySeenChats = JSON.stringify(
     bots.flatMap(({ bot, chat }) =>
       chat !== null && chat.id !== bot.threadId ? [[bot.id, chat.id]] : [],
@@ -84,6 +94,36 @@ export function SidebarBots() {
     const seen = new Map(JSON.parse(newlySeenChats) as Array<[string, ThreadId]>);
     if (seen.size > 0) rememberChats(seen);
   }, [newlySeenChats]);
+
+  const updateBot = (id: string, patch: Partial<Bot>) =>
+    setBots((current) => current.map((bot) => (bot.id === id ? { ...bot, ...patch } : bot)));
+  const stopSession = useAtomCommand(threadEnvironment.stopSession);
+  // Stopping would cut off a busy bot, so it waits until its turn and background work are done.
+  const restartable = bots.flatMap(({ bot, chat }) =>
+    bot.needsRestart === true &&
+    (chat === null || ["ready", "failed", "limited"].includes(resolveThreadListStatus(chat)))
+      ? [bot.id]
+      : [],
+  );
+  const restart = useEffectEvent(async (id: string) => {
+    const found = bots.find(({ bot }) => bot.id === id);
+    if (found === undefined) return;
+    const { bot, chat } = found;
+    // The next message starts a new session with the new servers and the same conversation.
+    const stopped =
+      chat === null || chat.runtime === null
+        ? null
+        : await stopSession({
+            environmentId: bot.environmentId,
+            input: { threadId: chat.id },
+          });
+    if (stopped?._tag !== "Failure") updateBot(id, { needsRestart: false });
+  });
+  const restartKey = JSON.stringify(restartable);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the server's agent session once the bot is idle, which can be long after the change that needed it
+  useEffect(() => {
+    for (const id of JSON.parse(restartKey) as string[]) void restart(id);
+  }, [restartKey]);
 
   const openBot = async (bot: Bot) => {
     if (isMobile) setOpenMobile(false);
@@ -157,7 +197,7 @@ export function SidebarBots() {
             const status = chat === null ? "ready" : resolveThreadListRowStatus(chat);
             const needsUser = status === "approval" || status === "input" || status === "action";
             return (
-              <li key={bot.id}>
+              <li key={bot.id} className="group/bot relative">
                 <SidebarMenuButton
                   type="button"
                   isActive={isOpen(bot)}
@@ -165,23 +205,41 @@ export function SidebarBots() {
                   onClick={() => void open(bot)}
                 >
                   <BotSprite bot={bot} working={status === "working" || status === "preparing"} />
-                  <span className="min-w-0 flex-1 truncate" dir="auto">
-                    {bot.name}
+                  <span className="me-6 flex min-w-0 flex-1 items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate" dir="auto">
+                      {bot.name}
+                    </span>
+                    {needsUser ? (
+                      <span className="shrink-0 text-xs text-warning-foreground">
+                        <T>Needs you</T>
+                      </span>
+                    ) : status === "failed" || status === "limited" ? (
+                      <span className="shrink-0 text-xs text-destructive-foreground">
+                        <T>Failed</T>
+                      </span>
+                    ) : null}
                   </span>
-                  {needsUser ? (
-                    <span className="shrink-0 text-xs text-warning-foreground">
-                      <T>Needs you</T>
-                    </span>
-                  ) : status === "failed" || status === "limited" ? (
-                    <span className="shrink-0 text-xs text-destructive-foreground">
-                      <T>Failed</T>
-                    </span>
-                  ) : null}
                 </SidebarMenuButton>
+                <div className="absolute inset-y-0 end-0.5 flex items-center opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 pointer-coarse:opacity-100">
+                  <SidebarHeaderIconButton
+                    label={gt`MCP servers for ${{ bot: bot.name }}`}
+                    onClick={() => setMcpBotId(bot.id)}
+                  >
+                    <PlugIcon />
+                  </SidebarHeaderIconButton>
+                </div>
               </li>
             );
           })}
         </ul>
+      )}
+      {mcpBot === undefined ? null : (
+        <BotMcpDialog
+          key={mcpBot.id}
+          bot={mcpBot}
+          onChanged={() => updateBot(mcpBot.id, { needsRestart: true })}
+          onClose={() => setMcpBotId(null)}
+        />
       )}
       {creating && firstMachine !== undefined ? (
         <NewBotDialog

@@ -583,7 +583,7 @@ function McpServerRows({
   );
 }
 
-function McpGatewayOffRow({
+export function McpGatewayOffRow({
   environmentId,
   impact,
 }: {
@@ -631,6 +631,7 @@ function RemoveMcpServer({
   source,
   disabled,
   compact,
+  onRemoved,
 }: {
   readonly environmentId: EnvironmentId;
   readonly name: string;
@@ -643,6 +644,7 @@ function RemoveMcpServer({
       };
   readonly disabled: boolean;
   readonly compact?: boolean;
+  readonly onRemoved?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -672,6 +674,7 @@ function RemoveMcpServer({
     setRemoving("busy");
     const result = await removeServer();
     setRemoving(null);
+    if (result._tag === "Success") onRemoved?.();
     toastManager.add(
       result._tag === "Failure"
         ? {
@@ -742,7 +745,7 @@ function RemoveMcpServer({
   );
 }
 
-function McpGatewayServerRow({
+export function McpGatewayServerRow({
   environmentId,
   project,
   server,
@@ -758,6 +761,8 @@ function McpGatewayServerRow({
   signInNext,
   onSignInNextHandled,
   onRecheck,
+  onRemoved,
+  toggle,
 }: {
   readonly environmentId: EnvironmentId;
   /** The project whose own server this is; one of the environment's otherwise. */
@@ -777,6 +782,9 @@ function McpGatewayServerRow({
   readonly signInNext: boolean;
   readonly onSignInNextHandled: (() => void) | undefined;
   readonly onRecheck: () => void;
+  readonly onRemoved?: () => void;
+  /** A switch shown last, where the caller turns servers on and off itself. */
+  readonly toggle?: ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -874,7 +882,7 @@ function McpGatewayServerRow({
         <span aria-hidden className="inline-block size-8 shrink-0 sm:size-7" />
       ) : (
         <EditControl lockedReason={lockedReason} disabledReason={editDisabledReason}>
-          {onEdit && config.enabled === false && (
+          {onEdit && toggle === undefined && config.enabled === false && (
             <Button
               size="sm"
               variant="outline"
@@ -912,9 +920,11 @@ function McpGatewayServerRow({
             }}
             disabled={!canEdit || lockedReason !== undefined}
             compact
+            onRemoved={onRemoved}
           />
         </EditControl>
       )}
+      {toggle}
     </div>
   );
 
